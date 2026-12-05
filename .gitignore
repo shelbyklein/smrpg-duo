@@ -1,0 +1,20 @@
+# User-owned ROMs/saves used for local testing (never committed)
+rom/
+*.sfc
+*.smc
+*.srm
+*.state
+
+# Build outputs
+build/
+ios/build/
+ios/shots/
+ios/SMRPGDuo.xcodeproj/xcuserdata/
+ios/SMRPGDuo.xcodeproj/project.xcworkspace/xcuserdata/
+tools/headless/out/
+tools/headless/smrpg-headless
+
+# macOS / IDE
+.DS_Store
+.idea/
+__pycache__/

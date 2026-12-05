@@ -1,0 +1,124 @@
+name: SMRPGDuo
+options:
+  bundleIdPrefix: com.shelbyklein
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  SMRPGDuo:
+    type: application
+    platform: iOS
+    sources:
+      - path: SMRPGDuo
+      - path: ../core
+        includes:
+          - "*.cpp"
+          - "*.h"
+          - "*.inc"
+        compilerFlags: "-O3"
+      - path: ../third_party/snes9x
+        includes:
+          - "apu/apu.cpp"
+          - "apu/bapu/dsp/sdsp.cpp"
+          - "apu/bapu/smp/smp.cpp"
+          - "apu/bapu/smp/smp_state.cpp"
+          - "bsx.cpp"
+          - "c4.cpp"
+          - "c4emu.cpp"
+          - "cheats.cpp"
+          - "cheats2.cpp"
+          - "clip.cpp"
+          - "conffile.cpp"
+          - "controls.cpp"
+          - "cpu.cpp"
+          - "cpuexec.cpp"
+          - "cpuops.cpp"
+          - "crosshairs.cpp"
+          - "dma.cpp"
+          - "dsp.cpp"
+          - "dsp1.cpp"
+          - "dsp2.cpp"
+          - "dsp3.cpp"
+          - "dsp4.cpp"
+          - "fxinst.cpp"
+          - "fxemu.cpp"
+          - "gfx.cpp"
+          - "globals.cpp"
+          - "memmap.cpp"
+          - "obc1.cpp"
+          - "msu1.cpp"
+          - "ppu.cpp"
+          - "stream.cpp"
+          - "sa1.cpp"
+          - "sa1cpu.cpp"
+          - "screenshot.cpp"
+          - "sdd1.cpp"
+          - "sdd1emu.cpp"
+          - "seta.cpp"
+          - "seta010.cpp"
+          - "seta011.cpp"
+          - "seta018.cpp"
+          - "snapshot.cpp"
+          - "snes9x.cpp"
+          - "spc7110.cpp"
+          - "srtc.cpp"
+          - "tile.cpp"
+          - "tileimpl-n1x1.cpp"
+          - "tileimpl-n2x1.cpp"
+          - "tileimpl-h2x1.cpp"
+          - "sha256.cpp"
+          - "bml.cpp"
+          - "movie.cpp"
+          - "fscompat.cpp"
+        compilerFlags: "-O3 -w -DRIGHTSHIFT_IS_SAR -D__LIBRETRO__ -DALLOW_CPU_OVERCLOCK -DHAVE_STDINT_H -DHAVE_STRINGS_H"
+    info:
+      path: SMRPGDuo/Info.plist
+      properties:
+        CFBundleDisplayName: Mario RPG Duo
+        CFBundleName: Mario RPG Duo
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UIStatusBarHidden: true
+        UIRequiresFullScreen: false
+        ITSAppUsesNonExemptEncryption: false
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.shelbyklein.smrpgduo
+        DEVELOPMENT_TEAM: 9F3MKVW9C5
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_VERSION: "5.0"
+        CLANG_CXX_LANGUAGE_STANDARD: c++17
+        CLANG_CXX_LIBRARY: libc++
+        SWIFT_OBJC_BRIDGING_HEADER: SMRPGDuo/Bridging-Header.h
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(PROJECT_DIR)/../third_party/snes9x"
+          - "$(PROJECT_DIR)/../third_party/snes9x/apu"
+          - "$(PROJECT_DIR)/../third_party/snes9x/apu/bapu"
+          - "$(PROJECT_DIR)/../core"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-lz"
+      configs:
+        Debug:
+          ENABLE_DEBUG_DYLIB: NO
+        Release:
+          GCC_OPTIMIZATION_LEVEL: "3"
+    dependencies:
+      - sdk: Metal.framework
+      - sdk: MetalKit.framework
+      - sdk: AVFoundation.framework
+      - sdk: GameController.framework
+      - sdk: CoreHaptics.framework
+      - sdk: UniformTypeIdentifiers.framework
