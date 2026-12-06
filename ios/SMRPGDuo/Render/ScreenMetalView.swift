@@ -3,10 +3,13 @@ import SwiftUI
 import UIKit
 
 /// Native Metal view for the Super Mario RPG screen: nearest-neighbour pixel art or live CRT shaders + OLED orbit shift.
+/// Uses triple-buffered textures + an in-flight GPU semaphore so CPU uploads never tear a frame the GPU is scanning,
+/// and is driven directly by EmulatorSession's single 60 Hz CADisplayLink for exact 1:1 VSync pacing.
 struct ScreenMetalView: UIViewRepresentable {
     let bridge: SMRPGEngineBridge
     let crtFilter: CRTFilter
     let crtFlags: Int32
+    var onAttachMetalView: ((MTKView) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(bridge: bridge, crtMode: crtFilter.shaderMode, crtFlags: crtFlags)
@@ -18,18 +21,23 @@ struct ScreenMetalView: UIViewRepresentable {
         view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
         view.colorPixelFormat = .bgra8Unorm
         view.framebufferOnly = true
-        view.isPaused = false
+        // Driven manually by EmulatorSession's single 60 Hz CADisplayLink (no second competing display link).
+        view.isPaused = true
         view.enableSetNeedsDisplay = false
-        view.preferredFramesPerSecond = 60
+        if let metalLayer = view.layer as? CAMetalLayer {
+            metalLayer.maximumDrawableCount = 3
+        }
         view.delegate = context.coordinator
         view.isUserInteractionEnabled = false
         context.coordinator.configure(device: view.device)
+        onAttachMetalView?(view)
         return view
     }
 
     func updateUIView(_ uiView: MTKView, context: Context) {
         context.coordinator.crtMode = crtFilter.shaderMode
         context.coordinator.crtFlags = crtFlags
+        onAttachMetalView?(uiView)
     }
 
     struct ScreenUniforms {
@@ -52,8 +60,12 @@ struct ScreenMetalView: UIViewRepresentable {
         private var device: MTLDevice?
         private var queue: MTLCommandQueue?
         private var pipeline: MTLRenderPipelineState?
-        private var colorTexture: MTLTexture?
+        // Triple-buffered texture ring + GPU completion semaphore prevents tearing on Apple Silicon unified memory.
+        private let ringCount = 3
+        private var colorTextures: [MTLTexture] = []
+        private var activeTexIndex = 0
         private var dummyMaskTexture: MTLTexture?
+        private let inFlightSemaphore = DispatchSemaphore(value: 3)
 
         private var texWidth = 0
         private var texHeight = 0
@@ -269,36 +281,64 @@ struct ScreenMetalView: UIViewRepresentable {
 
         private func ensureTextures(width: Int, height: Int) {
             guard let device, width > 0, height > 0 else { return }
-            if texWidth != width || texHeight != height || colorTexture == nil {
+            if texWidth != width || texHeight != height || colorTextures.count != ringCount {
                 let cDesc = MTLTextureDescriptor.texture2DDescriptor(
                     pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
                 cDesc.usage = .shaderRead
-                colorTexture = device.makeTexture(descriptor: cDesc)
+                cDesc.storageMode = .shared
+                var ring: [MTLTexture] = []
+                ring.reserveCapacity(ringCount)
+                for _ in 0..<ringCount {
+                    if let tex = device.makeTexture(descriptor: cDesc) {
+                        ring.append(tex)
+                    }
+                }
+                guard ring.count == ringCount else { return }
+                colorTextures = ring
+                activeTexIndex = 0
                 texWidth = width
                 texHeight = height
             }
         }
 
-        func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+        func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+            if size.width > 0 && size.height > 0 {
+                view.draw()
+            }
+        }
 
         func draw(in view: MTKView) {
-            guard let queue, let pipeline else { return }
+            guard view.window != nil,
+                  view.drawableSize.width > 0,
+                  view.drawableSize.height > 0,
+                  let queue, let pipeline else { return }
+            // Non-blocking GPU fence: never overwrite a texture slot still being sampled by the GPU.
+            guard inFlightSemaphore.wait(timeout: .now()) == .success else { return }
+            var handedOffToGPU = false
+            defer {
+                if !handedOffToGPU {
+                    inFlightSemaphore.signal()
+                }
+            }
 
             let gen = bridge.topGeneration
             if gen != lastUploadedGen {
                 bridge.withTopFrame { [weak self] px, _, w, h, _, _, ox, oy, frameGen in
                     guard let self else { return }
                     self.ensureTextures(width: w, height: h)
-                    self.colorTexture?.replace(region: MTLRegionMake2D(0, 0, w, h),
-                                               mipmapLevel: 0,
-                                               withBytes: px,
-                                               bytesPerRow: w * 4)
+                    guard self.colorTextures.count == self.ringCount else { return }
+                    self.activeTexIndex = (self.activeTexIndex + 1) % self.ringCount
+                    self.colorTextures[self.activeTexIndex].replace(
+                        region: MTLRegionMake2D(0, 0, w, h),
+                        mipmapLevel: 0,
+                        withBytes: px,
+                        bytesPerRow: w * 4)
                     self.currentOrigin = SIMD2<Int32>(Int32(ox), Int32(oy))
                     self.lastUploadedGen = frameGen
                 }
             }
 
-            guard let colorTexture,
+            guard colorTextures.count == ringCount,
                   let drawable = view.currentDrawable,
                   let passDesc = view.currentRenderPassDescriptor,
                   let cmd = queue.makeCommandBuffer(),
@@ -306,6 +346,7 @@ struct ScreenMetalView: UIViewRepresentable {
                 return
             }
 
+            let colorTexture = colorTextures[activeTexIndex]
             var uniforms = ScreenUniforms(
                 srcSize: SIMD2<Int32>(Int32(texWidth), Int32(texHeight)),
                 shift: SIMD2<Int32>(0, 0),
@@ -323,6 +364,10 @@ struct ScreenMetalView: UIViewRepresentable {
             enc.setFragmentBytes(&uniforms, length: MemoryLayout<ScreenUniforms>.stride, index: 0)
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             enc.endEncoding()
+
+            let sem = inFlightSemaphore
+            cmd.addCompletedHandler { _ in sem.signal() }
+            handedOffToGPU = true
 
             cmd.present(drawable)
             cmd.commit()

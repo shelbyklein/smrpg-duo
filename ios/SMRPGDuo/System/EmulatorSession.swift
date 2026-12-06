@@ -1,4 +1,5 @@
 import Foundation
+import MetalKit
 import Observation
 import QuartzCore
 import SwiftUI
@@ -158,6 +159,8 @@ final class EmulatorSession {
     var presentRomPicker = false
     var presentSaveImporter = false
     var presentQuickMenu = false
+    var presentResumePrompt = false
+    var resumeTimestampText: String? = nil
     var statusBanner: String? = nil
     var stateSlotsUsed: [Bool] = [false, false, false]
     var isDimmed = false
@@ -170,6 +173,7 @@ final class EmulatorSession {
     }
 
     private var displayLink: CADisplayLink?
+    private weak var activeMetalView: MTKView?
     private var lastSnapGen: UInt64 = 0
     private var vsyncTick: Int = 0
     private var bannerTask: Task<Void, Never>?
@@ -281,16 +285,71 @@ final class EmulatorSession {
         if let menuData = bridge.copyMenuFontData() {
             SMRPGPixelFont.shared.loadMenu(from: menuData)
         }
-        if bridge.resumeAvailable(), bridge.resumeSuspended() {
-            showBanner("Picked up where you left off.")
-        }
         isRunning = true
-        isPaused = false
         refreshStateSlots()
         game = bridge.copySnapshot()
-        audio.start()
         startDisplayLink()
+
+        if bridge.resumeAvailable() {
+            bridge.setPaused(true)
+            isPaused = true
+            resumeTimestampText = formatResumeDate()
+            presentResumePrompt = true
+        } else {
+            isPaused = false
+            presentResumePrompt = false
+            resumeTimestampText = nil
+            audio.start()
+            noteInputActivity()
+        }
+    }
+
+    func continueFromResume() {
+        guard presentResumePrompt else { return }
+        let ok = bridge.resumeSuspended()
+        presentResumePrompt = false
+        resumeTimestampText = nil
+        isPaused = false
+        bridge.setPaused(false)
+        game = bridge.copySnapshot()
+        audio.start()
+        haptics.play(.click)
+        if ok {
+            showBanner("Picked up where you left off.")
+        }
         noteInputActivity()
+    }
+
+    func startFreshFromTitle() {
+        guard presentResumePrompt else { return }
+        let resumeURL = savesURL.appendingPathComponent("resume.state")
+        try? fm.removeItem(at: resumeURL)
+        bridge.resetGame()
+        presentResumePrompt = false
+        resumeTimestampText = nil
+        isPaused = false
+        bridge.setPaused(false)
+        game = bridge.copySnapshot()
+        audio.start()
+        haptics.play(.click)
+        noteInputActivity()
+    }
+
+    private func formatResumeDate() -> String? {
+        let resumeURL = savesURL.appendingPathComponent("resume.state")
+        guard let attrs = try? fm.attributesOfItem(atPath: resumeURL.path),
+              let modified = attrs[.modificationDate] as? Date else {
+            return nil
+        }
+        let fmt = RelativeDateTimeFormatter()
+        fmt.unitsStyle = .short
+        return "Saved \(fmt.localizedString(for: modified, relativeTo: Date()))"
+    }
+
+    func attachMetalView(_ view: MTKView) {
+        if activeMetalView !== view {
+            activeMetalView = view
+        }
     }
 
     // MARK: - Display Link & Lifecycle
@@ -309,6 +368,10 @@ final class EmulatorSession {
     }
 
     fileprivate func onVsync(_ link: CADisplayLink) {
+        // 1. Present the already-finished SNES frame on this exact hardware VBlank.
+        activeMetalView?.draw()
+
+        // 2. Immediately wake the emulation thread to render the next frame during the ~15 ms window before next VBlank.
         let tsNs = Int64(link.timestamp * 1_000_000_000.0)
         bridge.vsync(withTimestampNanos: tsNs)
 
@@ -353,8 +416,9 @@ final class EmulatorSession {
     func handleScenePhase(_ phase: ScenePhase) {
         switch phase {
         case .active:
-            if isRunning {
+            if isRunning && !presentResumePrompt {
                 bridge.setPaused(false)
+                isPaused = false
                 audio.resume()
                 noteInputActivity()
             }
@@ -366,7 +430,10 @@ final class EmulatorSession {
             if isRunning {
                 gamepad.releaseAll()
                 bridge.setPaused(true)
-                bridge.suspend()
+                isPaused = true
+                if !presentResumePrompt {
+                    bridge.suspend()
+                }
                 audio.pause()
             }
         @unknown default:

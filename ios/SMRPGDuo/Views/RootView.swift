@@ -51,6 +51,16 @@ struct RootView: View {
                     compactPortraitLayout(size: size, topInset: topInset)
                 }
 
+                if session.presentResumePrompt {
+                    resumePromptOverlay(
+                        size: size,
+                        topInset: topInset,
+                        isUnfoldedInner: isUnfoldedInner,
+                        isLandscape: isLandscape
+                    )
+                    .transition(.opacity)
+                }
+
                 if let banner = session.statusBanner {
                     VStack {
                         Text(banner)
@@ -537,7 +547,12 @@ struct RootView: View {
         GeometryReader { geo in
             ZStack {
                 Color.black
-                ScreenMetalView(bridge: session.bridge, crtFilter: session.crtFilter, crtFlags: session.crtFlags)
+                ScreenMetalView(
+                    bridge: session.bridge,
+                    crtFilter: session.crtFilter,
+                    crtFlags: session.crtFlags,
+                    onAttachMetalView: { view in session.attachMetalView(view) }
+                )
                     .aspectRatio(session.topAspectRatio, contentMode: .fit)
                     .opacity(session.isDimmed ? 0.35 : 1)
 
@@ -677,6 +692,148 @@ struct RootView: View {
                 .frame(width: height - 10, height: height - 10)
         }
         .frame(height: height)
+    }
+
+    // MARK: - Launch Resume Prompt
+
+    @ViewBuilder
+    private func resumePromptOverlay(size: CGSize, topInset: CGFloat, isUnfoldedInner: Bool, isLandscape: Bool) -> some View {
+        let card = VStack(spacing: 16) {
+            VStack(spacing: 6) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color(red: 0.13, green: 0.19, blue: 0.42))
+                        .frame(width: 48, height: 48)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .stroke(SMRPGTheme.gold.opacity(0.85), lineWidth: 1.5)
+                        )
+                    Image(systemName: "star.fill")
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(SMRPGTheme.gold)
+                }
+
+                Text("Welcome Back")
+                    .font(.system(size: 20, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+
+                if let savedText = session.resumeTimestampText {
+                    Text(savedText)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(SMRPGTheme.gold.opacity(0.92))
+                }
+
+                Text("Pick up right where you left off, or start fresh from the title screen.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color(white: 0.78))
+                    .multilineTextAlignment(.center)
+                    .padding(.top, 2)
+            }
+
+            VStack(spacing: 10) {
+                Button {
+                    session.continueFromResume()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 14, weight: .bold))
+                        Text("Continue Where I Left Off")
+                            .font(.system(size: 15, weight: .bold))
+                    }
+                    .foregroundStyle(.black)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 13)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(SMRPGTheme.gold)
+                    )
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    session.startFreshFromTitle()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.counterclockwise")
+                            .font(.system(size: 14, weight: .semibold))
+                        Text("Start New Game")
+                            .font(.system(size: 15, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Color(red: 0.14, green: 0.20, blue: 0.44))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .stroke(Color.white.opacity(0.22), lineWidth: 1)
+                            )
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+
+            Text("Your in-game saves and quick slots stay intact.")
+                .font(.system(size: 11))
+                .foregroundStyle(Color(white: 0.56))
+                .multilineTextAlignment(.center)
+        }
+        .padding(20)
+        .frame(maxWidth: 340)
+        .background(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.08, green: 0.11, blue: 0.27),
+                            Color(red: 0.05, green: 0.07, blue: 0.19)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .stroke(SMRPGTheme.gold.opacity(0.65), lineWidth: 1.5)
+                )
+                .shadow(color: .black.opacity(0.6), radius: 22, y: 10)
+        )
+        .padding(16)
+
+        ZStack {
+            Color.black.opacity(0.72)
+                .ignoresSafeArea()
+
+            if isUnfoldedInner && !isLandscape {
+                // Place cleanly in the top screen, completely clear of the horizontal hinge.
+                let upperH = floor((size.height - duoHingeGap) * 0.5)
+                VStack(spacing: 0) {
+                    ZStack { card }
+                        .padding(.top, topInset)
+                        .frame(width: size.width, height: upperH)
+                    Spacer(minLength: 0)
+                }
+            } else if isUnfoldedInner && isLandscape {
+                // Place cleanly in the left (game) screen, completely clear of the vertical hinge.
+                let leftW = floor((size.width - duoHingeGap) * 0.5)
+                HStack(spacing: 0) {
+                    ZStack { card }
+                        .padding(.top, topInset)
+                        .frame(width: leftW, height: size.height)
+                    Spacer(minLength: 0)
+                }
+            } else if !isLandscape {
+                VStack(spacing: 0) {
+                    card
+                        .padding(.top, max(12, topInset + 12))
+                    Spacer(minLength: 0)
+                }
+            } else {
+                card
+            }
+        }
+        .frame(width: size.width, height: size.height)
     }
 
     // MARK: - Settings Sheet

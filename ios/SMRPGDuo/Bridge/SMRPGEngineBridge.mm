@@ -719,31 +719,54 @@ NSString *ns(const std::string &s) {
 - (void)emulationLoop {
     using clock = std::chrono::steady_clock;
     constexpr auto kFramePeriod = std::chrono::nanoseconds(1000000000LL / 60);
+    constexpr auto kMinVsyncGap = std::chrono::milliseconds(11);
+    constexpr auto kVsyncGrace = std::chrono::microseconds(2800);  // 16.67 + 2.8 = 19.5 ms fallback window
     std::vector<int16_t> audioBuf(static_cast<size_t>(kAudioDrainChunk * 2));
 
-    auto nextTick = clock::now();
+    auto lastFrameAt = clock::now() - kFramePeriod;
+    auto fallbackDeadline = clock::now();
     double frameMs = 3.0;
     double hiddenMs = 1.5;
 
     while (!_stopThread.load(std::memory_order_acquire)) {
         if (_paused.load(std::memory_order_acquire)) {
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
-            nextTick = clock::now();
+            auto now = clock::now();
+            lastFrameAt = now - kFramePeriod;
+            fallbackDeadline = now;
             continue;
         }
 
-        // Steady monotonic 60 Hz pacemaker decoupled from main-thread CADisplayLink:
-        // stays rock-solid through ProMotion transitions, SwiftUI re-layouts, and touch bursts.
-        auto now = clock::now();
-        if (now < nextTick) {
-            std::this_thread::sleep_until(nextTick);
+        // Phase-lock 1:1 to hardware CADisplayLink VSync so every VBlank displays
+        // exactly one new SNES frame (eliminating 2-1-2-0 cadence judder), with an
+        // automatic 60 Hz fallback deadline so main-thread hitches never starve audio.
+        bool fromVsync = false;
+        {
+            std::unique_lock<std::mutex> vlock(_vsyncMutex);
+            _vsyncCV.wait_until(vlock, fallbackDeadline, [self]() {
+                return _hasPendingVsync || _stopThread.load(std::memory_order_acquire);
+            });
             if (_stopThread.load(std::memory_order_acquire)) break;
-        } else if (now - nextTick > kFramePeriod * 4) {
-            nextTick = now;
+            fromVsync = _hasPendingVsync;
+            _hasPendingVsync = false;
         }
-        nextTick += kFramePeriod;
 
         auto t0 = clock::now();
+        if (fromVsync) {
+            // Ignore duplicate wakes (ProMotion 120 Hz blip or late VSync right after a fallback tick).
+            if (t0 - lastFrameAt < kMinVsyncGap) {
+                continue;
+            }
+            lastFrameAt = t0;
+            fallbackDeadline = t0 + kFramePeriod + kVsyncGrace;
+        } else {
+            // Fallback tick during a main-thread stall: keep steady 60 Hz cadence for smooth audio.
+            lastFrameAt = t0;
+            fallbackDeadline += kFramePeriod;
+            if (t0 - fallbackDeadline > kFramePeriod * 3) {
+                fallbackDeadline = t0 + kFramePeriod;
+            }
+        }
         auto elapsedMs = [&](clock::time_point a) {
             return std::chrono::duration<double, std::milli>(clock::now() - a).count();
         };
